@@ -2,7 +2,7 @@
 // Adaptado do beatwad/AIHawk: registra input/output tokens de cada chamada,
 // calcula custo em USD e exibe resumo ao final da execução.
 //
-// A tabela de preços (PRICING, abaixo) cobre Gemini 2.5 Pro/Flash e 2.0 Flash;
+// A tabela de preços (PRICING, abaixo) cobre Gemini Flash/Pro e 2.0 Flash;
 // Ollama tem custo zero (roda localmente). Modelos não listados caem no
 // fallback do Gemini 2.5 Pro. Fonte dos preços Gemini:
 // https://ai.google.dev/gemini-api/docs/pricing
@@ -18,6 +18,11 @@ interface ModelPricing {
 }
 
 const PRICING: Record<string, ModelPricing> = {
+  'gemini-3.6-flash': {
+    inputPer1M: 1.50,
+    outputPer1M: 7.50,
+    cachedPer1M: 0.15,
+  },
   'gemini-2.5-pro': {
     inputPer1M: 1.25,
     outputPer1M: 10.00,
@@ -32,6 +37,31 @@ const PRICING: Record<string, ModelPricing> = {
     inputPer1M: 0.10,
     outputPer1M: 0.40,
     cachedPer1M: 0.025,
+  },
+  'gpt-5.6-sol': {
+    inputPer1M: 5.00,
+    outputPer1M: 30.00,
+    cachedPer1M: 0.50,
+  },
+  'gpt-5.6-terra': {
+    inputPer1M: 2.50,
+    outputPer1M: 15.00,
+    cachedPer1M: 0.25,
+  },
+  'gpt-5.6-luna': {
+    inputPer1M: 1.00,
+    outputPer1M: 6.00,
+    cachedPer1M: 0.10,
+  },
+  'gpt-5-codex': {
+    inputPer1M: 1.25,
+    outputPer1M: 10.00,
+    cachedPer1M: 0.125,
+  },
+  'gpt-4o-mini': {
+    inputPer1M: 0.15,
+    outputPer1M: 0.60,
+    cachedPer1M: 0.075,
   },
   // Ollama roda localmente — custo zero. Antes caía no fallback (Gemini Pro) e
   // o relatório mostrava custo fictício para quem escolheu o provider grátis.
@@ -195,7 +225,7 @@ export function exibirResumoTokens(): void {
   const cachedTotal = registros.reduce((acc, r) => acc + r.cachedTokens, 0);
   log('INFO', `  Total de chamadas: ${registros.length}`);
   log('INFO', `  Total de tokens:   ${tokensTotal.toLocaleString('pt-BR')}`);
-  log('INFO', `  Tokens cacheados:  ${cachedTotal.toLocaleString('pt-BR')} (cache implicito do Gemini; reduz o custo do prefixo repetido)`);
+  log('INFO', `  Tokens cacheados:  ${cachedTotal.toLocaleString('pt-BR')} (cache de prompt quando suportado pelo provider)`);
   log('INFO', `  Custo total:       $${custoTotal.toFixed(4)} USD`);
 
   if (registros.length > 0) {

@@ -29,16 +29,33 @@ function carregarConfig<T>(arquivo: string): T {
 }
 
 function validarEnv(): AgenteConfig {
-  const geminiApiKey = process.env.GEMINI_API_KEY;
-  if (!geminiApiKey) {
+  const mainLLMProvider = (process.env.MAIN_LLM_PROVIDER || 'gemini').toLowerCase();
+  if (mainLLMProvider !== 'gemini' && mainLLMProvider !== 'openai') {
+    console.error('\nERRO: MAIN_LLM_PROVIDER invalido. Use "gemini" ou "openai".\n');
+    process.exit(1);
+  }
+
+  const geminiApiKey = process.env.GEMINI_API_KEY || '';
+  const openaiApiKey = process.env.OPENAI_API_KEY || '';
+
+  if (mainLLMProvider === 'gemini' && !geminiApiKey) {
     console.error('\nERRO: GEMINI_API_KEY nao definida.');
     console.error('Copie .env.example para .env e preencha sua chave.\n');
     process.exit(1);
   }
 
+  if (mainLLMProvider === 'openai' && !openaiApiKey) {
+    console.error('\nERRO: OPENAI_API_KEY nao definida.');
+    console.error('Preencha OPENAI_API_KEY no .env para usar MAIN_LLM_PROVIDER=openai.\n');
+    process.exit(1);
+  }
+
   return {
+    mainLLMProvider,
     geminiApiKey,
-    geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    geminiModel: process.env.GEMINI_MODEL || 'gemini-3.6-flash',
+    openaiModel: process.env.OPENAI_MODEL || 'gpt-5.6-luna',
+    openaiReasoningEffort: process.env.OPENAI_REASONING_EFFORT || 'low',
     cdpEndpoint: process.env.CDP_ENDPOINT || 'http://127.0.0.1:9222',
     limiteDiario: parseInt(process.env.LIMITE_DIARIO || '10', 10),
     maxPorExecucao: parseInt(process.env.MAX_POR_EXECUCAO || '5', 10),
@@ -62,9 +79,9 @@ function validarEnv(): AgenteConfig {
     cronHorario: process.env.CRON_HORARIO || '09:00',
     // Multi-LLM
     llmAuxProvider: process.env.LLM_AUX_PROVIDER || 'gemini',
-    llmAuxModel: process.env.LLM_AUX_MODEL || process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    llmAuxModel: process.env.LLM_AUX_MODEL || process.env.GEMINI_MODEL || 'gemini-3.6-flash',
     ollamaUrl: process.env.OLLAMA_URL || 'http://localhost:11434',
-    openaiApiKey: process.env.OPENAI_API_KEY || '',
+    openaiApiKey,
     openaiBaseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
   };
 }
@@ -187,7 +204,8 @@ async function main() {
 
   // Valida ambiente
   const config = validarEnv();
-  log('INFO', `Modelo: ${config.geminiModel}`);
+  log('INFO', `Provider principal: ${config.mainLLMProvider}`);
+  log('INFO', `Modelo: ${config.mainLLMProvider === 'openai' ? config.openaiModel : config.geminiModel}`);
   log('INFO', `CDP: ${config.cdpEndpoint}`);
   log('INFO', `Limite diario: ${config.limiteDiario}`);
   log('INFO', `Score minimo: ${config.scoreMinimo}/10`);

@@ -10,6 +10,7 @@ curriculos/
 screenshots/
 logs/
 data/
+.playwright-mcp/
 
 # Ambiente
 .env

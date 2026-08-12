@@ -13,6 +13,7 @@ import {
   sanitizarPergunta,
   atualizarResultado,
   listarCandidaturas,
+  canonicalizarUrlVaga,
 } from '../src/database';
 
 // Diretório de teste propositalmente inexistente, para validar a criação automática.
@@ -59,6 +60,39 @@ describe('database — candidaturas', () => {
     expect(duplicata).toBe(false);
     expect(verificarJaAplicou('https://exemplo.com/vaga/1')).toBe(true);
     expect(contarCandidaturasHoje()).toBeGreaterThanOrEqual(1);
+  });
+
+  it('canonicaliza URLs do Indeed para evitar duplicatas por aliases jk/vjk', () => {
+    const rc = 'https://in.indeed.com/rc/clk?jk=abc123&bb=tracking';
+    const view = 'https://in.indeed.com/viewjob?jk=abc123';
+    const search = 'https://in.indeed.com/jobs?q=react&l=Remote&vjk=abc123';
+
+    expect(canonicalizarUrlVaga(rc)).toBe(view);
+    expect(canonicalizarUrlVaga(search)).toBe(view);
+
+    const primeira = registrarCandidatura({
+      plataforma: 'Indeed',
+      titulo_vaga: 'React Dev',
+      empresa: 'AliasCo',
+      url: rc,
+      mensagem_enviada: 0,
+      status: 'aplicado',
+      score: 8,
+    });
+    const duplicata = registrarCandidatura({
+      plataforma: 'Indeed',
+      titulo_vaga: 'React Dev',
+      empresa: 'AliasCo',
+      url: search,
+      mensagem_enviada: 0,
+      status: 'aplicado',
+      score: 8,
+    });
+
+    expect(primeira).toBe(true);
+    expect(duplicata).toBe(false);
+    expect(verificarJaAplicou(view)).toBe(true);
+    expect(verificarJaAplicou(search)).toBe(true);
   });
 });
 

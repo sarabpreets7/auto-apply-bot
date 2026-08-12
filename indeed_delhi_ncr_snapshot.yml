@@ -1,0 +1,8 @@
+- generic [active] [ref=e1] [box=0,0,1200,3329]:
+  - link "Skip to main content" [ref=e2] [cursor=pointer] [box=0,0,1,1]:
+    - /url: "#gnav-header-end"
+  - main [ref=e3] [box=0,0,1200,3329]:
+    - generic [ref=e5] [box=0,0,1200,3329]:
+      - navigation "Primary" [ref=e7] [box=0,0,1200,73]
+      - generic [ref=e66] [box=0,73,1200,3143]
+      - contentinfo [ref=e864] [box=12,3228,1176,101]

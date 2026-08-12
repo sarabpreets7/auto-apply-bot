@@ -293,6 +293,10 @@ function validarHTML(html: string, perfil: Perfil): { valido: boolean; motivo: s
 
 function detectarChrome(): string {
   const candidatos = [
+    process.env.CHROME_PATH || '',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
+    '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
     'google-chrome',
     'google-chrome-stable',
     '/usr/bin/google-chrome',
@@ -302,7 +306,11 @@ function detectarChrome(): string {
   ];
 
   for (const candidato of candidatos) {
+    if (!candidato) continue;
     try {
+      if (path.isAbsolute(candidato) && existsSync(candidato)) {
+        return candidato;
+      }
       execFileSync('which', [candidato], { stdio: 'pipe' });
       return candidato;
     } catch {

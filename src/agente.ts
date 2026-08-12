@@ -12,12 +12,269 @@ import { perfilParaSystemPrompt } from './anonimizacao.js';
 import type { AgenteConfig, Perfil, SitesConfig } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MAX_ITERACOES = 100;
+const MAX_ITERACOES = parseInt(process.env.MAX_ITERACOES || '100', 10);
 // Sliding window: mantém só as últimas N mensagens no histórico.
 // Mensagens antigas (vagas já processadas, snapshots antigos) são descartadas
 // para evitar estouro de contexto, custo excessivo e degradação de qualidade.
 const MAX_HISTORICO = 30;
+// Responses API emits reasoning + function_call + function_call_output items
+// that must remain paired. Keep a wider window for OpenAI so we do not sever
+// those internal links during ordinary runs.
+const MAX_HISTORICO_OPENAI = 200;
 const RECOVERY_PATH = path.resolve(__dirname, '..', 'data', 'recovery.json');
+
+type ToolCall = {
+  name: string;
+  args: Record<string, unknown>;
+  callId?: string;
+};
+
+type OpenAIInputItem =
+  | { role: 'user' | 'assistant' | 'system'; content: string }
+  | Record<string, unknown>;
+
+type OpenAIOutputItem = Record<string, unknown> & {
+  type?: string;
+  name?: string;
+  arguments?: string;
+  call_id?: string;
+  content?: Array<{ type?: string; text?: string }>;
+};
+
+type OpenAIResponse = {
+  id: string;
+  output?: OpenAIOutputItem[];
+  output_text?: string;
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+    input_tokens_details?: {
+      cached_tokens?: number;
+    };
+  };
+};
+
+function schemaParaOpenAI(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(schemaParaOpenAI);
+  if (!schema || typeof schema !== 'object') return schema;
+
+  const entrada = schema as Record<string, unknown>;
+  const saida: Record<string, unknown> = {};
+
+  for (const [chave, valor] of Object.entries(entrada)) {
+    if (chave === 'type' && typeof valor === 'string') {
+      saida[chave] = valor.toLowerCase();
+    } else if (chave === 'properties' && valor && typeof valor === 'object' && !Array.isArray(valor)) {
+      saida[chave] = Object.fromEntries(
+        Object.entries(valor as Record<string, unknown>).map(([prop, propSchema]) => [
+          prop,
+          schemaParaOpenAI(propSchema),
+        ]),
+      );
+    } else if (chave === 'items') {
+      saida[chave] = schemaParaOpenAI(valor);
+    } else {
+      saida[chave] = schemaParaOpenAI(valor);
+    }
+  }
+
+  return saida;
+}
+
+async function construirToolsOpenAI(mcpClient: Client): Promise<Array<Record<string, unknown>>> {
+  const { tools: mcpTools } = await mcpClient.listTools();
+
+  const browserTools = mcpTools.map((tool) => ({
+    type: 'function',
+    name: tool.name,
+    description: tool.description || `Playwright MCP browser tool: ${tool.name}`,
+    parameters: schemaParaOpenAI(tool.inputSchema || {
+      type: 'object',
+      properties: {},
+    }),
+  }));
+
+  const customTools = customToolDeclarations.map((tool) => ({
+    type: 'function',
+    name: tool.name,
+    description: tool.description || `Custom job bot tool: ${tool.name}`,
+    parameters: schemaParaOpenAI(tool.parameters || {
+      type: 'object',
+      properties: {},
+    }),
+  }));
+
+  return [...browserTools, ...customTools];
+}
+
+function extrairTextoOpenAI(response: OpenAIResponse): string {
+  if (response.output_text) return response.output_text;
+
+  return response.output
+    ?.filter(item => item.type === 'message')
+    .flatMap(item => item.content || [])
+    .map(content => content.text || '')
+    .filter(Boolean)
+    .join('\n')
+    .trim() || '';
+}
+
+function extrairFunctionCallsOpenAI(response: OpenAIResponse): ToolCall[] {
+  return response.output
+    ?.filter(item => item.type === 'function_call')
+    .map((item) => {
+      let args: Record<string, unknown> = {};
+      if (typeof item.arguments === 'string' && item.arguments.trim()) {
+        try {
+          args = JSON.parse(item.arguments) as Record<string, unknown>;
+        } catch {
+          args = {};
+        }
+      }
+
+      return {
+        name: item.name || 'unknown',
+        args,
+        callId: item.call_id,
+      };
+    }) || [];
+}
+
+function usoOpenAIParaTracker(response: OpenAIResponse) {
+  return {
+    promptTokenCount: response.usage?.input_tokens,
+    candidatesTokenCount: response.usage?.output_tokens,
+    totalTokenCount: response.usage?.total_tokens,
+    cachedContentTokenCount: response.usage?.input_tokens_details?.cached_tokens,
+  };
+}
+
+function isOpenAIFunctionCall(item: OpenAIInputItem): item is OpenAIInputItem & { type: 'function_call'; call_id: string } {
+  return (
+    'type' in item &&
+    item.type === 'function_call' &&
+    'call_id' in item &&
+    typeof item.call_id === 'string'
+  );
+}
+
+function isOpenAIFunctionCallOutput(item: OpenAIInputItem): item is OpenAIInputItem & { type: 'function_call_output'; call_id: string } {
+  return (
+    'type' in item &&
+    item.type === 'function_call_output' &&
+    'call_id' in item &&
+    typeof item.call_id === 'string'
+  );
+}
+
+export function podarHistoricoOpenAI(history: OpenAIInputItem[], max: number): OpenAIInputItem[] {
+  if (history.length <= max) return history.slice();
+
+  const inicial = history[0];
+  let restante = history.slice(Math.max(1, history.length - max + 1));
+
+  while (
+    restante.length > 0 &&
+    'type' in restante[0] &&
+    (restante[0].type === 'function_call' || restante[0].type === 'function_call_output')
+  ) {
+    restante = restante.slice(1);
+  }
+
+  // A Responses API exige que todo function_call_output referencie um
+  // function_call ainda presente no input. Como a janela deslizante pode cortar
+  // o inicio de um bloco com varias tool calls, removemos pares incompletos dos
+  // dois lados em vez de enviar historico invalido.
+  const callIds = new Set(
+    restante
+      .filter(isOpenAIFunctionCall)
+      .map(item => item.call_id),
+  );
+  const outputIds = new Set(
+    restante
+      .filter(isOpenAIFunctionCallOutput)
+      .map(item => item.call_id),
+  );
+
+  restante = restante.filter((item) => {
+    if (isOpenAIFunctionCallOutput(item)) {
+      return callIds.has(item.call_id);
+    }
+    if (isOpenAIFunctionCall(item)) {
+      return outputIds.has(item.call_id);
+    }
+    return true;
+  });
+
+  while (
+    restante.length > 0 &&
+    'type' in restante[0] &&
+    (restante[0].type === 'function_call' || restante[0].type === 'function_call_output')
+  ) {
+    restante = restante.slice(1);
+  }
+
+  return [inicial, ...restante];
+}
+
+async function chamarOpenAIResponses(
+  config: AgenteConfig,
+  systemPrompt: string,
+  history: OpenAIInputItem[],
+  tools: Array<Record<string, unknown>>,
+): Promise<OpenAIResponse> {
+  const baseUrl = (config.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const body: Record<string, unknown> = {
+    model: config.openaiModel,
+    instructions: systemPrompt,
+    input: history,
+    tools,
+  };
+
+  if (/^(gpt-5|o\d|o\d-)/.test(config.openaiModel)) {
+    body.reasoning = {
+      effort: config.openaiReasoningEffort,
+    };
+  }
+
+  const response = await fetch(`${baseUrl}/responses`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${config.openaiApiKey}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`OpenAI erro ${response.status}: ${body}`);
+  }
+
+  return await response.json() as OpenAIResponse;
+}
+
+async function executarToolDoAgente(
+  mcpClient: Client,
+  executarTool: ReturnType<typeof criarExecutorDeTools>,
+  toolName: string,
+  toolArgs: Record<string, unknown>,
+): Promise<string> {
+  if (customToolDeclarations.some(t => t.name === toolName)) {
+    return await executarTool(toolName, toolArgs);
+  }
+
+  const mcpResult = await mcpClient.callTool({
+    name: toolName,
+    arguments: toolArgs,
+  });
+
+  const content = mcpResult.content as Array<{ type: string; text?: string }> | undefined;
+  return content
+    ?.map((c) => (c.type === 'text' ? c.text : JSON.stringify(c)))
+    .join('\n') || 'OK';
+}
 
 function buildSystemPrompt(perfil: Perfil, sites: SitesConfig, config: AgenteConfig): string {
   const { limiteDiario, dryRun, scoreMinimo } = config;
@@ -59,6 +316,16 @@ Para CADA site da lista:
 - Se existir, navegue para a proxima pagina apos processar todas as vagas da pagina atual.
 - Continue ate: nao haver mais paginas, atingir o limite diario, ou nao encontrar mais vagas relevantes.
 - Maximo de 5 paginas por site para evitar loops infinitos.
+
+## REGRA DE NAVEGACAO E SELETORES
+- Prefira clicar usando os IDs/refs do browser_snapshot. Se o snapshot mostrar um alvo como "e123", use esse target exato.
+- NUNCA repita o mesmo seletor que acabou de falhar. Depois de 2 falhas de clique, use browser_evaluate para extrair links/textos e entao use browser_navigate diretamente para a URL da vaga.
+- No Indeed, NAO use seletores amplos como ".jobTitle", "h3.jobTitle" ou "h3.jobTitle:nth-of-type(...)"; eles retornam multiplos elementos ou nenhum. Extraia links com browser_evaluate e navegue para o href da vaga escolhida.
+- Se uma tool retornar "strict mode violation" ou "does not match any elements", mude de estrategia imediatamente; nao tente numerar nth-of-type em loop.
+- NUNCA invente URLs, IDs "jk" ou dados de vaga. Links como "abc123", "f1e2d3c4b5a67890", "456789abcdef0123" sao placeholders/fabricacoes e devem ser ignorados. Use APENAS hrefs retornados pelo DOM real.
+- Em browser_evaluate, a funcao deve extrair dados do DOM (querySelectorAll/map/getAttribute). NAO retorne arrays hardcoded de exemplo. Se o resultado parecer exemplo ou placeholder, refaca a extracao ou use browser_snapshot.
+- Se "main" nao existir, use "body" imediatamente; nao conclua que a pagina falhou sem antes ler document.body.innerText e os botoes/links visiveis.
+- Depois de uma vaga expirada, pagina com falha, score baixo ou qualquer PULAR, CONTINUE para a proxima vaga/listagem/URL de busca. Nao finalize a execucao apos uma unica falha, exceto se acabou a lista, atingiu limite diario ou confirmar_envio bloqueou por teto.
 
 ## FILTRO OBRIGATORIO: pontuar_vaga
 Antes de se candidatar a QUALQUER vaga, SEMPRE use a tool "pontuar_vaga" passando os dados da vaga: tecnologias_pedidas, senioridade, localizacao, modelo_trabalho e, se a vaga mencionar exigencia de ingles, idioma_exigido.
@@ -215,11 +482,61 @@ O sistema classifica automaticamente e decide se deve pular ou retentar.
 4. NAO tente resolver falhas permanentes — pule e siga em frente
 
 ## Ao Finalizar
+NAO finalize a execucao enquanto ainda houver sites ativos, URLs de busca, vagas da lista atual, paginacao, ou candidaturas permitidas por confirmar_envio para processar.
+So responda com resumo final quando:
+- todas as URLs de busca ativas foram processadas, OU
+- o limite diario foi atingido, OU
+- confirmar_envio bloqueou por teto de envios da execucao, OU
+- nao ha mais vagas/paginas reais para analisar, OU
+- MAX_ITERACOES foi atingido.
+Se voce acabou de pular uma vaga por score baixo, pagina com falha ou vaga expirada, escolha a proxima vaga/URL em vez de finalizar.
 Quando terminar todos os sites ou atingir o limite diario, faca um resumo:
 - Quantas candidaturas foram feitas
 - Em quais empresas/vagas
 - Se houve algum erro ou bloqueio (inclua os codigos de falha)
 `;
+}
+
+function resumoFinalParecePrematuro(texto: string): boolean {
+  const normalizado = texto
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  const indicaContinuidade =
+    /(url|busca|site|pagina|search).{0,80}(continuidade|continuar|processad|abert)/.test(normalizado) ||
+    /(segunda|terceira|proxima|next).{0,80}(url|busca|search)/.test(normalizado) ||
+    /opened.{0,80}(continuity|next|search)/.test(normalizado) ||
+    /resumo ate o momento/.test(normalizado) ||
+    /processamento.{0,80}(permanece|continua|em andamento)/.test(normalizado);
+
+  if (!indicaContinuidade) return false;
+
+  const indicaFimReal =
+    /limite diario|daily limit|confirmar_envio bloqueou|teto de envios|max_iteracoes|limite maximo/.test(normalizado) ||
+    /todas as urls.{0,80}processadas|todos os sites.{0,80}processados|nao ha mais vagas/.test(normalizado);
+
+  return !indicaFimReal;
+}
+
+const MENSAGEM_CONTINUAR_APOS_RESUMO_PREMATURO = `
+Esse resumo parece prematuro: voce indicou que ainda ha URL/pagina/listagem aberta para continuar.
+Nao finalize agora. Continue a partir da pagina atual: use browser_snapshot ou browser_evaluate,
+processe as proximas vagas reais ainda nao vistas, e so finalize quando acabar a fila ou atingir limite/teto.
+`.trim();
+
+function resultadoExigePularVaga(resultado: string): boolean {
+  return resultado.includes('JA_APLICOU:') || resultado.includes('JA_VISTA:');
+}
+
+function limitarResultadoTool(resultado: string, toolName: string): string {
+  const LIMITE = 12000;
+  if (resultado.length <= LIMITE) return resultado;
+
+  return [
+    resultado.slice(0, LIMITE),
+    `\n\n[TRUNCADO: resultado de ${toolName} tinha ${resultado.length} caracteres. Evite screenshots/base64 ou dumps muito grandes; use texto/DOM resumido.]`,
+  ].join('');
 }
 
 /**
@@ -250,7 +567,7 @@ export function construirConfigGeracao(
   };
 }
 
-export async function executarAgente(
+async function executarAgenteGemini(
   mcpClient: Client,
   perfil: Perfil,
   sites: SitesConfig,
@@ -267,6 +584,7 @@ export async function executarAgente(
 
   log('AGENTE', `Iniciando com ${sitesAtivos.length} site(s) ativo(s)`);
   log('AGENTE', `Limite diario: ${config.limiteDiario} candidaturas`);
+  log('AGENTE', `Provider: gemini`);
   log('AGENTE', `Modelo: ${config.geminiModel}`);
 
   // Historico de mensagens para manter contexto entre iteracoes.
@@ -340,6 +658,11 @@ Lembre-se: use aguardar entre cada acao, verifique duplicatas, e varie as respos
         // Sem tool calls = modelo terminou com texto
         const textoFinal = response.text || '';
         log('AGENTE', `Resposta final do modelo:\n${textoFinal}`);
+        if (resumoFinalParecePrematuro(textoFinal)) {
+          log('AGENTE', 'Resumo final parece prematuro. Solicitando continuacao ao modelo.');
+          history.push({ role: 'user', parts: [{ text: MENSAGEM_CONTINUAR_APOS_RESUMO_PREMATURO }] });
+          continue;
+        }
         respostaFinal = textoFinal;
         limparRecovery();
         break;
@@ -354,6 +677,7 @@ Lembre-se: use aguardar entre cada acao, verifique duplicatas, e varie as respos
       log('AGENTE', `Executando ${functionCalls.length} tool(s) em sequencia...`);
 
       const toolResults: Part[] = [];
+      let urlPuladaNoLote: string | undefined;
       for (const fc of functionCalls) {
         const toolName = fc.name ?? 'unknown';
         const toolArgs = (fc.args ?? {}) as Record<string, unknown>;
@@ -361,27 +685,19 @@ Lembre-se: use aguardar entre cada acao, verifique duplicatas, e varie as respos
 
         let resultado: string;
 
-        // try/catch por tool: uma tool que lança NÃO derruba as demais nem o
-        // agente — vira um functionResponse de erro que o modelo consegue tratar.
-        try {
-          if (customToolDeclarations.some(t => t.name === toolName)) {
-            resultado = await executarTool(toolName, toolArgs);
-          } else {
-            // Tool do Playwright MCP — executa via mcpClient
-            const mcpResult = await mcpClient.callTool({
-              name: toolName,
-              arguments: toolArgs,
-            });
-
-            const content = mcpResult.content as Array<{ type: string; text?: string }> | undefined;
-            resultado = content
-              ?.map((c) => (c.type === 'text' ? c.text : JSON.stringify(c)))
-              .join('\n') || 'OK';
+        if (urlPuladaNoLote && toolArgs.url === urlPuladaNoLote) {
+          resultado = 'PULADO_LOTE: uma tool anterior retornou JA_VISTA/JA_APLICOU. Pule esta vaga e siga para a proxima.';
+        } else {
+          // try/catch por tool: uma tool que lança NÃO derruba as demais nem o
+          // agente — vira um functionResponse de erro que o modelo consegue tratar.
+          try {
+            resultado = await executarToolDoAgente(mcpClient, executarTool, toolName, toolArgs);
+          } catch (toolError) {
+            resultado = `ERRO_TOOL: ${toolError instanceof Error ? toolError.message : String(toolError)}`;
+            log('ERRO', `Tool ${toolName} falhou: ${resultado}`);
           }
-        } catch (toolError) {
-          resultado = `ERRO_TOOL: ${toolError instanceof Error ? toolError.message : String(toolError)}`;
-          log('ERRO', `Tool ${toolName} falhou: ${resultado}`);
         }
+        resultado = limitarResultadoTool(resultado, toolName);
 
         log('TOOL', `Resultado: ${resultado.substring(0, 150)}...`);
 
@@ -391,6 +707,11 @@ Lembre-se: use aguardar entre cada acao, verifique duplicatas, e varie as respos
             response: { result: resultado },
           },
         } as Part);
+
+        if (resultadoExigePularVaga(resultado)) {
+          log('AGENTE', `Vaga ja vista/aplicada detectada por ${toolName}; ignorando tools restantes deste lote.`);
+          urlPuladaNoLote = typeof toolArgs.url === 'string' ? toolArgs.url : undefined;
+        }
       }
 
       // Envia resultados das tools de volta ao modelo
@@ -453,6 +774,185 @@ Lembre-se: use aguardar entre cada acao, verifique duplicatas, e varie as respos
   }
   log('AGENTE', `Finalizado apos ${iteracao} iteracoes.`);
   return respostaFinal;
+}
+
+async function executarAgenteOpenAI(
+  mcpClient: Client,
+  perfil: Perfil,
+  sites: SitesConfig,
+  config: AgenteConfig,
+): Promise<string> {
+  const executarTool = criarExecutorDeTools(perfil, config);
+  const systemPrompt = buildSystemPrompt(perfil, sites, config);
+  const openAITools = await construirToolsOpenAI(mcpClient);
+
+  const sitesAtivos = sites.sites.filter(s => s.ativo);
+  if (sitesAtivos.length === 0) {
+    return 'Nenhum site ativo configurado em sites.json. Adicione sites e tente novamente.';
+  }
+
+  log('AGENTE', `Iniciando com ${sitesAtivos.length} site(s) ativo(s)`);
+  log('AGENTE', `Limite diario: ${config.limiteDiario} candidaturas`);
+  log('AGENTE', 'Provider: openai');
+  log('AGENTE', `Modelo: ${config.openaiModel}`);
+
+  let history: OpenAIInputItem[] = [];
+
+  const estadoRecuperado = carregarRecovery();
+  let avisoRecovery = '';
+  if (estadoRecuperado) {
+    log('AGENTE', `Estado anterior encontrado: ${estadoRecuperado.iteracao} iteracao(oes), ultimo site: ${estadoRecuperado.ultimoSite}`);
+    avisoRecovery = `\n\nATENCAO: uma execucao anterior foi interrompida (ultimo site: ${estadoRecuperado.ultimoSite}). As vagas ja vistas/aplicadas estao registradas no banco e serao puladas — use verificar_vaga_ja_vista e verificar_ja_aplicou normalmente para continuar de onde parou.`;
+  }
+
+  const mensagemInicial = (`
+Inicie o processo de candidatura. Comece pelo primeiro site da lista.
+Lembre-se: use aguardar entre cada acao, verifique duplicatas, e varie as respostas.
+` + avisoRecovery).trim();
+
+  history.push({ role: 'user', content: mensagemInicial });
+
+  let iteracao = 0;
+  let respostaFinal = '';
+  let errosConsecutivos = 0;
+  let saiuComErroFatal = false;
+
+  while (iteracao < MAX_ITERACOES) {
+    iteracao++;
+    log('AGENTE', `Iteracao ${iteracao}/${MAX_ITERACOES}`);
+
+    try {
+      const response = await chamarOpenAIResponses(config, systemPrompt, history, openAITools);
+
+      errosConsecutivos = 0;
+      registrarUsoTokens(config.openaiModel, usoOpenAIParaTracker(response), 'agente');
+
+      if (config.custoMaxUsd > 0 && obterCustoTotal() > config.custoMaxUsd) {
+        log('AGENTE', `Custo maximo atingido ($${obterCustoTotal().toFixed(4)} > $${config.custoMaxUsd} USD). Finalizando.`);
+        respostaFinal = `Execucao interrompida: custo maximo de $${config.custoMaxUsd} USD atingido.`;
+        break;
+      }
+
+      if (!response.output || response.output.length === 0) {
+        log('AGENTE', 'Resposta vazia do modelo. Finalizando.');
+        break;
+      }
+
+      history.push(...response.output);
+      const functionCalls = extrairFunctionCallsOpenAI(response);
+
+      if (functionCalls.length === 0) {
+        const textoFinal = extrairTextoOpenAI(response);
+        log('AGENTE', `Resposta final do modelo:\n${textoFinal}`);
+        if (resumoFinalParecePrematuro(textoFinal)) {
+          log('AGENTE', 'Resumo final parece prematuro. Solicitando continuacao ao modelo.');
+          history.push({ role: 'user', content: MENSAGEM_CONTINUAR_APOS_RESUMO_PREMATURO });
+          continue;
+        }
+        respostaFinal = textoFinal;
+        limparRecovery();
+        break;
+      }
+
+      log('AGENTE', `Executando ${functionCalls.length} tool(s) em sequencia...`);
+
+      let urlPuladaNoLote: string | undefined;
+      for (const fc of functionCalls) {
+        const toolName = fc.name;
+        const toolArgs = fc.args;
+        log('TOOL', `${toolName}(${JSON.stringify(toolArgs).substring(0, 100)}...)`);
+
+        let resultado: string;
+        if (urlPuladaNoLote && toolArgs.url === urlPuladaNoLote) {
+          resultado = 'PULADO_LOTE: uma tool anterior retornou JA_VISTA/JA_APLICOU. Pule esta vaga e siga para a proxima.';
+        } else {
+          try {
+            resultado = await executarToolDoAgente(mcpClient, executarTool, toolName, toolArgs);
+          } catch (toolError) {
+            resultado = `ERRO_TOOL: ${toolError instanceof Error ? toolError.message : String(toolError)}`;
+            log('ERRO', `Tool ${toolName} falhou: ${resultado}`);
+          }
+        }
+        resultado = limitarResultadoTool(resultado, toolName);
+
+        log('TOOL', `Resultado: ${resultado.substring(0, 150)}...`);
+
+        history.push({
+          type: 'function_call_output',
+          call_id: fc.callId,
+          output: resultado,
+        });
+
+        if (resultadoExigePularVaga(resultado)) {
+          log('AGENTE', `Vaga ja vista/aplicada detectada por ${toolName}; ignorando tools restantes deste lote.`);
+          urlPuladaNoLote = typeof toolArgs.url === 'string' ? toolArgs.url : undefined;
+        }
+      }
+
+      if (history.length > MAX_HISTORICO_OPENAI) {
+        const antes = history.length;
+        history = podarHistoricoOpenAI(history, MAX_HISTORICO_OPENAI);
+        log('AGENTE', `Sliding window: ${antes - history.length} mensagens antigas descartadas (historico: ${history.length})`);
+      }
+
+      if (iteracao % 5 === 0) {
+        salvarRecovery(iteracao, sitesAtivos.map(s => s.nome));
+      }
+
+    } catch (error) {
+      const mensagemErro = error instanceof Error ? error.message : String(error);
+      log('ERRO', `Erro na iteracao ${iteracao}: ${mensagemErro}`);
+
+      const tipoErro = classificarErroAPI(mensagemErro);
+
+      if (tipoErro === 'rate_limit') {
+        errosConsecutivos++;
+        const backoff = calcularBackoffRateLimit(errosConsecutivos);
+        log('AGENTE', `Rate limit atingido (${errosConsecutivos}x). Aguardando ${Math.round(backoff / 1000)}s...`);
+        await new Promise(resolve => setTimeout(resolve, backoff));
+        continue;
+      }
+
+      if (tipoErro === 'rede') {
+        errosConsecutivos++;
+        if (errosConsecutivos <= MAX_TENTATIVAS) {
+          const backoff = 5000 * Math.pow(2, errosConsecutivos - 1);
+          log('AGENTE', `Erro de rede (${errosConsecutivos}/${MAX_TENTATIVAS}). Retentando em ${Math.round(backoff / 1000)}s...`);
+          await new Promise(resolve => setTimeout(resolve, backoff));
+          continue;
+        }
+        log('AGENTE', `Erro de rede persistente apos ${errosConsecutivos} tentativas. Finalizando.`);
+      }
+
+      salvarRecovery(iteracao, sitesAtivos.map(s => s.nome));
+      respostaFinal = `Erro durante execucao: ${mensagemErro}`;
+      saiuComErroFatal = true;
+      break;
+    }
+  }
+
+  if (iteracao >= MAX_ITERACOES) {
+    respostaFinal = `Agente atingiu o limite maximo de ${MAX_ITERACOES} iteracoes.`;
+  }
+
+  if (!saiuComErroFatal) {
+    limparRecovery();
+  }
+  log('AGENTE', `Finalizado apos ${iteracao} iteracoes.`);
+  return respostaFinal;
+}
+
+export async function executarAgente(
+  mcpClient: Client,
+  perfil: Perfil,
+  sites: SitesConfig,
+  config: AgenteConfig,
+): Promise<string> {
+  if (config.mainLLMProvider === 'openai') {
+    return executarAgenteOpenAI(mcpClient, perfil, sites, config);
+  }
+
+  return executarAgenteGemini(mcpClient, perfil, sites, config);
 }
 
 // ========== RECOVERY (persistencia de estado) ==========

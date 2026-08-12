@@ -192,7 +192,7 @@ export function configurarLLMAux(config: {
 
   // Fallback: sempre Gemini (se disponível e não for o provider principal)
   if (config.provider !== 'gemini' && config.geminiApiKey) {
-    providerFallback = new GeminiProvider(config.geminiApiKey, config.geminiModel || 'gemini-2.5-pro');
+    providerFallback = new GeminiProvider(config.geminiApiKey, config.geminiModel || 'gemini-3.6-flash');
   }
 
   log('INFO', `LLM auxiliar: ${providerAux.nome} (${config.model})${providerFallback ? ` — fallback: ${providerFallback.nome}` : ''}`);

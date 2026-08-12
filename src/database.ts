@@ -10,6 +10,27 @@ const DB_PATH = path.resolve(__dirname, '..', 'data', 'candidaturas.db');
 
 let db: Database.Database;
 
+export function canonicalizarUrlVaga(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./, '');
+
+    if (host.endsWith('indeed.com')) {
+      const jk = parsed.searchParams.get('jk') || parsed.searchParams.get('vjk');
+      if (jk) {
+        const region = parsed.hostname.split('.')[0];
+        const indeedHost = region && region !== 'www' ? `${region}.indeed.com` : 'www.indeed.com';
+        return `https://${indeedHost}/viewjob?jk=${jk}`;
+      }
+    }
+
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return url;
+  }
+}
+
 export function inicializarBanco(dbPath: string = DB_PATH): Database.Database {
   // better-sqlite3 NÃO cria o diretório pai do arquivo .db. Como data/ está no
   // .gitignore, num clone limpo o diretório não existe e o bot crashava com
@@ -104,12 +125,14 @@ export function inicializarBanco(dbPath: string = DB_PATH): Database.Database {
 }
 
 export function verificarJaAplicou(url: string): boolean {
-  const row = db.prepare('SELECT id FROM candidaturas WHERE url = ?').get(url);
+  const urlCanonica = canonicalizarUrlVaga(url);
+  const row = db.prepare('SELECT id FROM candidaturas WHERE url = ?').get(urlCanonica);
   return !!row;
 }
 
 export function registrarCandidatura(candidatura: Omit<Candidatura, 'id' | 'data_aplicacao'>): boolean {
   try {
+    const urlCanonica = canonicalizarUrlVaga(candidatura.url);
     const result = db.prepare(`
       INSERT OR IGNORE INTO candidaturas (plataforma, titulo_vaga, empresa, url, mensagem_enviada, status, score, screenshot_path)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -117,7 +140,7 @@ export function registrarCandidatura(candidatura: Omit<Candidatura, 'id' | 'data
       candidatura.plataforma,
       candidatura.titulo_vaga,
       candidatura.empresa,
-      candidatura.url,
+      urlCanonica,
       candidatura.mensagem_enviada,
       candidatura.status,
       candidatura.score ?? 0,
@@ -140,11 +163,12 @@ export function registrarVagaVista(dados: {
   motivo_pulo?: string;
 }): boolean {
   try {
+    const urlCanonica = canonicalizarUrlVaga(dados.url);
     db.prepare(`
       INSERT OR IGNORE INTO vagas_vistas (url, titulo_vaga, empresa, plataforma, score, motivo_pulo)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(
-      dados.url,
+      urlCanonica,
       dados.titulo_vaga ?? null,
       dados.empresa ?? null,
       dados.plataforma ?? null,
@@ -160,12 +184,14 @@ export function registrarVagaVista(dados: {
 }
 
 export function verificarVagaJaVista(url: string): boolean {
-  const row = db.prepare('SELECT id FROM vagas_vistas WHERE url = ?').get(url);
+  const urlCanonica = canonicalizarUrlVaga(url);
+  const row = db.prepare('SELECT id FROM vagas_vistas WHERE url = ?').get(urlCanonica);
   return !!row;
 }
 
 export function atualizarScreenshot(url: string, screenshotPath: string): void {
-  db.prepare('UPDATE candidaturas SET screenshot_path = ? WHERE url = ?').run(screenshotPath, url);
+  const urlCanonica = canonicalizarUrlVaga(url);
+  db.prepare('UPDATE candidaturas SET screenshot_path = ? WHERE url = ?').run(screenshotPath, urlCanonica);
 }
 
 // Vocabulário fechado de desfecho de uma candidatura — fecha o loop de feedback
@@ -222,6 +248,7 @@ export function contarCandidaturasHoje(): number {
   const row = db.prepare(`
     SELECT COUNT(*) as total FROM candidaturas
     WHERE date(data_aplicacao) = date('now', 'localtime')
+      AND status != 'dry-run'
   `).get() as { total: number };
   return row.total;
 }

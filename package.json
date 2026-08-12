@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "tsx src/index.ts",
+    "build": "tsc",
+    "start:compiled": "npm run build && node dist/index.js",
     "dev": "tsx watch src/index.ts",
     "resultado": "tsx src/marcar-resultado.ts",
     "chrome": "google-chrome --remote-debugging-port=9222",

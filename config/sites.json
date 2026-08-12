@@ -1,48 +1,50 @@
 {
   "sites": [
     {
-      "nome": "Gupy",
+      "nome": "LinkedIn Remote Worldwide",
       "urls_busca": [
-        "https://portal.gupy.io/job-search/term=desenvolvedor+backend&workplaceTypes[]=remote&workplaceTypes[]=hybrid",
-        "https://portal.gupy.io/job-search/term=desenvolvedor+full+stack&workplaceTypes[]=remote&workplaceTypes[]=hybrid",
-        "https://portal.gupy.io/job-search/term=desenvolvedor+java&workplaceTypes[]=remote&workplaceTypes[]=hybrid",
-        "https://portal.gupy.io/job-search/term=backend+developer&workplaceTypes[]=remote&workplaceTypes[]=hybrid"
-      ],
-      "tipo": "portal_vagas",
-      "instrucoes": "1. Buscar vagas listadas na pagina de resultados. 2. Clicar em cada vaga para ver detalhes. 3. Verificar se a vaga e relevante para o perfil (Backend Java, Full Stack, APIs REST, Spring Boot). 4. Clicar no botao 'Candidatar-se' ou 'Quero me candidatar'. 5. Preencher TODOS os campos do formulario com os dados do perfil. 6. Para campos abertos (ex: 'Por que quer trabalhar aqui?'), gerar resposta personalizada baseada na descricao da vaga. 7. Anexar curriculo quando solicitado. 8. Confirmar envio da candidatura. 9. Voltar para a lista e repetir com a proxima vaga.",
-      "ativo": true
-    },
-    {
-      "nome": "Vagas.com",
-      "urls_busca": [
-        "https://www.vagas.com.br/vagas-de-desenvolvedor-backend",
-        "https://www.vagas.com.br/vagas-de-desenvolvedor-full-stack",
-        "https://www.vagas.com.br/vagas-de-desenvolvedor-java",
-        "https://www.vagas.com.br/vagas-de-backend-developer"
-      ],
-      "tipo": "portal_vagas",
-      "instrucoes": "1. Na pagina de resultados, clicar em cada vaga para ver detalhes. 2. Verificar se a vaga e relevante para o perfil do candidato (Backend Java, Full Stack, APIs REST). 3. Clicar no botao 'Candidate-se' ou 'Enviar curriculo'. 4. Preencher formulario completo se solicitado. 5. Para campos abertos, gerar resposta personalizada. 6. Confirmar envio. 7. Voltar para a lista e repetir.",
-      "ativo": true
-    },
-    {
-      "nome": "LinkedIn",
-      "urls_busca": [
-        "https://www.linkedin.com/jobs/search/?keywords=desenvolvedor%20backend&location=Brasil&f_WT=2",
-        "https://www.linkedin.com/jobs/search/?keywords=full%20stack%20developer&location=Brasil&f_WT=2"
+        "https://www.linkedin.com/jobs/search/?keywords=Fullstack%20Engineer%20React%20Node.js&location=Worldwide&f_WT=2",
+        "https://www.linkedin.com/jobs/search/?keywords=Frontend%20Engineer%20React%20Next.js&location=Worldwide&f_WT=2",
+        "https://www.linkedin.com/jobs/search/?keywords=Remote%20React%20Developer%20TypeScript&location=Worldwide&f_WT=2",
+        "https://www.linkedin.com/jobs/search/?keywords=Remote%20Full%20Stack%20Developer%20JavaScript&location=Worldwide&f_WT=2"
       ],
       "tipo": "linkedin",
-      "instrucoes": "Usar Easy Apply quando disponivel. Pular vagas sem Easy Apply. Preencher todos os campos obrigatorios.",
+      "instrucoes": "Use LinkedIn Easy Apply when available. Prioritize remote roles worldwide for React, Next.js, TypeScript, Node.js, frontend-heavy fullstack, frontend engineer, and software engineer roles. Skip jobs that require relocation outside Delhi NCR or onsite/hybrid work outside Delhi NCR. Fill required fields using profile and predefined answers. Attach the resume from ./assets/curriculo.pdf when requested.",
       "ativo": false
     },
     {
-      "nome": "Indeed",
+      "nome": "LinkedIn Delhi NCR",
       "urls_busca": [
-        "https://br.indeed.com/jobs?q=desenvolvedor+backend&l=remoto",
-        "https://br.indeed.com/jobs?q=desenvolvedor+full+stack&l=remoto"
+        "https://www.linkedin.com/jobs/search/?keywords=Fullstack%20Engineer%20React%20Node.js&location=Delhi%20NCR",
+        "https://www.linkedin.com/jobs/search/?keywords=Frontend%20Engineer%20React%20Next.js&location=Delhi%20NCR",
+        "https://www.linkedin.com/jobs/search/?keywords=React%20Developer%20TypeScript&location=Gurugram%2C%20Haryana%2C%20India",
+        "https://www.linkedin.com/jobs/search/?keywords=Full%20Stack%20Developer%20JavaScript&location=Noida%2C%20Uttar%20Pradesh%2C%20India"
+      ],
+      "tipo": "linkedin",
+      "instrucoes": "Use LinkedIn Easy Apply when available. Consider remote, hybrid, or onsite roles only if the location is Delhi NCR, Gurugram, or Noida. Focus on 4.5-year experience level roles, not fresher, intern, trainee, principal, or very senior roles. Fill required fields using profile and predefined answers.",
+      "ativo": false
+    },
+    {
+      "nome": "Indeed Remote",
+      "urls_busca": [
+        "https://in.indeed.com/jobs?q=remote+fullstack+engineer+react+node.js&l=Remote",
+        "https://in.indeed.com/jobs?q=remote+frontend+engineer+react+next.js+typescript&l=Remote",
+        "https://in.indeed.com/jobs?q=remote+react+developer+typescript&l=Remote"
       ],
       "tipo": "portal_vagas",
-      "instrucoes": "Buscar vagas com 'Candidatura simplificada'. Preencher formularios e anexar curriculo.",
+      "instrucoes": "Search remote software roles matching React, Next.js, TypeScript, Node.js, frontend engineer, and fullstack engineer experience. Prefer simple apply flows. Skip jobs that require onsite work outside Delhi NCR or substantially more seniority than 4.5 years.",
       "ativo": false
+    },
+    {
+      "nome": "Indeed Delhi NCR",
+      "urls_busca": [
+        "https://in.indeed.com/jobs?q=fullstack+engineer+react+node.js&l=Delhi%2C+Delhi",
+        "https://in.indeed.com/jobs?q=frontend+engineer+react+next.js+typescript&l=Gurugram%2C+Haryana",
+        "https://in.indeed.com/jobs?q=react+developer+typescript&l=Noida%2C+Uttar+Pradesh"
+      ],
+      "tipo": "portal_vagas",
+      "instrucoes": "Search Delhi NCR, Gurugram, and Noida roles matching React, Next.js, TypeScript, Node.js, frontend engineer, and fullstack engineer experience. Remote is preferred, but hybrid or onsite is acceptable in Delhi NCR only.",
+      "ativo": true
     }
   ]
 }

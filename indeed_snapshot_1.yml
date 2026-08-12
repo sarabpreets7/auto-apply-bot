@@ -1,0 +1,6 @@
+- generic [ref=e74] [box=160,93,880,62]:
+  - generic [ref=e76] [box=161,94,759,60]:
+    - generic [ref=e77] [box=161,94,378,60]
+    - separator [ref=e90] [box=540,110,1,28]
+    - generic [ref=e92] [box=542,94,378,60]
+  - button "Find jobs" [ref=e106] [cursor=pointer] [box=928,102,103,44]

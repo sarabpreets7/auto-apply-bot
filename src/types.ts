@@ -63,8 +63,11 @@ export interface Candidatura {
 }
 
 export interface AgenteConfig {
+  mainLLMProvider: 'gemini' | 'openai';
   geminiApiKey: string;
   geminiModel: string;
+  openaiModel: string;
+  openaiReasoningEffort: string;
   cdpEndpoint: string;
   limiteDiario: number;
   maxPorExecucao: number;
